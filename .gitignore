@@ -1,0 +1,9 @@
+.env
+bin/
+tmp/
+/warehouse-worker-api
+web/node_modules/
+web/dist/
+.idea/
+.vscode/
+*.log

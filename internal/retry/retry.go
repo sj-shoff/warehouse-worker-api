@@ -1,0 +1,32 @@
+package retry
+
+import (
+	"context"
+	"time"
+)
+
+type Strategy struct {
+	Attempts int
+	Delay    time.Duration
+	Backoff  float64
+}
+
+func DoContext(ctx context.Context, strategy Strategy, fn func() error) error {
+	delay := strategy.Delay
+	var err error
+	for i := 0; i < strategy.Attempts; i++ {
+		if err = fn(); err == nil {
+			return nil
+		}
+		if i == strategy.Attempts-1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		delay = time.Duration(float64(delay) * strategy.Backoff)
+	}
+	return err
+}
