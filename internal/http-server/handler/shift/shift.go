@@ -71,6 +71,17 @@ func (h *Handler) Create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, response.Err("INVALID_REQUEST", "worker_id, zone_id, shift_date, start_time and end_time are required"))
 		return
 	}
+	if !middleware.IsAdmin(c) {
+		workerID, ok := middleware.WorkerID(c)
+		if !ok {
+			c.JSON(http.StatusForbidden, response.Err("FORBIDDEN", "worker account is not linked"))
+			return
+		}
+		if *req.WorkerID != workerID {
+			c.JSON(http.StatusForbidden, response.Err("FORBIDDEN", "employee can create only own shifts"))
+			return
+		}
+	}
 	status := "planned"
 	if req.Status != nil {
 		status = *req.Status

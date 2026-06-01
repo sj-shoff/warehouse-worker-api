@@ -8,7 +8,6 @@ import (
 	"warehouse-worker-api/internal/domain/entity"
 	"warehouse-worker-api/internal/http-server/handler/response"
 	"warehouse-worker-api/internal/http-server/handler/worker/dto"
-	"warehouse-worker-api/internal/http-server/middleware"
 )
 
 type Handler struct {
@@ -25,21 +24,6 @@ func (h *Handler) GetAll(c *gin.Context) {
 		response.HandleError(c, err)
 		return
 	}
-	if !middleware.IsAdmin(c) {
-		workerID, ok := middleware.WorkerID(c)
-		if !ok {
-			c.JSON(http.StatusForbidden, response.Err("FORBIDDEN", "worker account is not linked"))
-			return
-		}
-		filtered := make([]entity.Worker, 0, 1)
-		for _, worker := range workers {
-			if worker.ID == workerID {
-				filtered = append(filtered, worker)
-				break
-			}
-		}
-		workers = filtered
-	}
 	c.JSON(http.StatusOK, gin.H{"workers": dto.ToResponses(workers)})
 }
 
@@ -52,13 +36,6 @@ func (h *Handler) GetByID(c *gin.Context) {
 	if err != nil {
 		response.HandleError(c, err)
 		return
-	}
-	if !middleware.IsAdmin(c) {
-		workerID, ok := middleware.WorkerID(c)
-		if !ok || worker.ID != workerID {
-			c.JSON(http.StatusForbidden, response.Err("FORBIDDEN", "not enough permissions"))
-			return
-		}
 	}
 	c.JSON(http.StatusOK, gin.H{"worker": dto.ToResponse(worker)})
 }

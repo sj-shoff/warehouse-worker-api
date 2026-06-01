@@ -63,7 +63,7 @@ type OperationType struct {
 	ID          uuid.UUID
 	Name        string
 	Description string
-	BasePayment float64
+	BasePayment int
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }

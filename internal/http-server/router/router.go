@@ -73,11 +73,11 @@ func New(
 		api.POST("/warehouse-zones", middleware.RequireRoles(middleware.RoleAdmin), zoneHandler.Create)
 		api.PATCH("/warehouse-zones/:id", middleware.RequireRoles(middleware.RoleAdmin), zoneHandler.Update)
 		api.DELETE("/warehouse-zones/:id", middleware.RequireRoles(middleware.RoleAdmin), zoneHandler.Delete)
-		api.GET("/warehouse-zones/:id/statistics", middleware.RequireRoles(middleware.RoleAdmin), statisticsHandler.ZoneStatistics)
+		api.GET("/warehouse-zones/:id/statistics", statisticsHandler.ZoneStatistics)
 
 		api.GET("/shifts", shiftHandler.GetAll)
 		api.GET("/shifts/:id", shiftHandler.GetByID)
-		api.POST("/shifts", middleware.RequireRoles(middleware.RoleAdmin), shiftHandler.Create)
+		api.POST("/shifts", shiftHandler.Create)
 		api.PATCH("/shifts/:id", shiftHandler.Update)
 		api.DELETE("/shifts/:id", middleware.RequireRoles(middleware.RoleAdmin), shiftHandler.Delete)
 		api.GET("/shifts/:id/summary", statisticsHandler.ShiftSummary)

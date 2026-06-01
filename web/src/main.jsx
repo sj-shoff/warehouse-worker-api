@@ -34,7 +34,7 @@ const resources = [
     adminOnly: true,
     fields: [
       { name: 'username', label: 'Логин', type: 'text', required: true },
-      { name: 'password', label: 'Пароль', type: 'password', required: true },
+      { name: 'password', label: 'Пароль', type: 'password', required: true, placeholder: 'Новый пароль, минимум 6 символов' },
       {
         name: 'role',
         label: 'Роль',
@@ -173,7 +173,7 @@ const resources = [
     fields: [
       { name: 'name', label: 'Название', type: 'text', required: true },
       { name: 'description', label: 'Описание', type: 'text' },
-      { name: 'base_payment', label: 'Оплата за единицу', type: 'number', min: 0, required: true },
+      { name: 'base_payment', label: 'Оплата за единицу', type: 'number', integer: true, min: 0, required: true },
     ],
     columns: ['name', 'base_payment', 'description'],
     initial: { name: '', description: '', base_payment: 0 },
@@ -261,6 +261,17 @@ function App() {
     () => resources.filter((resource) => !resource.adminOnly || auth?.user?.role === 'admin'),
     [auth],
   );
+  const loadableResources = useMemo(
+    () =>
+      resources.filter(
+        (resource) =>
+          !resource.adminOnly ||
+          auth?.user?.role === 'admin' ||
+          resource.key === 'positions' ||
+          resource.key === 'operationTypes',
+      ),
+    [auth],
+  );
   const [activeKey, setActiveKey] = useState('workers');
   const [data, setData] = useState({});
   const [forms, setForms] = useState(() => Object.fromEntries(resources.map((r) => [r.key, r.initial])));
@@ -268,6 +279,7 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState(null);
   const [details, setDetails] = useState(null);
+  const [credentials, setCredentials] = useState(null);
 
   const active = useMemo(() => availableResources.find((r) => r.key === activeKey) || availableResources[0], [availableResources, activeKey]);
   const lookups = useMemo(() => buildLookups(data), [data]);
@@ -291,7 +303,12 @@ function App() {
       if (response.status === 401) {
         logout();
       }
-      const message = body?.error?.message || `HTTP ${response.status}`;
+      const message = humanizeError({
+        code: body?.error?.code,
+        message: body?.error?.message || `HTTP ${response.status}`,
+        path,
+        method: options.method || 'GET',
+      });
       throw new Error(message);
     }
     return body;
@@ -319,7 +336,7 @@ function App() {
     setNotice(null);
     try {
       const entries = await Promise.all(
-        availableResources.map(async (resource) => {
+        loadableResources.map(async (resource) => {
           const body = await request(resource.path);
           return [resource.key, body?.[resource.listKey] || []];
         }),
@@ -336,7 +353,7 @@ function App() {
     if (auth) {
       loadAll();
     }
-  }, [auth, availableResources.length]);
+  }, [auth, loadableResources.length]);
 
   useEffect(() => {
     if (active?.adminOnly && auth?.user?.role !== 'admin') {
@@ -345,8 +362,8 @@ function App() {
   }, [auth, active]);
 
   useEffect(() => {
-    setForms((prev) => hydrateSelectDefaults(prev, data));
-  }, [data]);
+    setForms((prev) => hydrateSelectDefaults(prev, data, auth?.user));
+  }, [data, auth?.user]);
 
   function updateForm(name, value) {
     setForms((prev) => {
@@ -354,6 +371,7 @@ function App() {
       if (active.key === 'warehouseOperations' && name === 'shift_id') {
         const shift = (data.shifts || []).find((item) => item.id === value);
         nextForm.zone_id = shift?.zone_id || '';
+        nextForm.worker_id = shift?.worker_id || nextForm.worker_id || '';
       }
       return { ...prev, [active.key]: nextForm };
     });
@@ -402,10 +420,24 @@ function App() {
       if (active.key === 'users' && editingID && !payload.password) {
         delete payload.password;
       }
-      await request(path, {
+      if (auth.user.role === 'employee' && (active.key === 'shifts' || active.key === 'warehouseOperations')) {
+        payload.worker_id = auth.user.worker_id;
+      }
+      if (active.key === 'users' && payload.password && payload.password.length < 6) {
+        setNotice({ type: 'error', text: 'Пароль должен быть не короче 6 символов' });
+        return;
+      }
+      const body = await request(path, {
         method,
         body: JSON.stringify(payload),
       });
+      if (active.key === 'users' && payload.password) {
+        setCredentials({
+          username: body?.user?.username || payload.username || activeForm.username,
+          password: payload.password,
+          role: body?.user?.role || payload.role,
+        });
+      }
       setNotice({ type: 'success', text: id ? 'Запись обновлена' : 'Запись добавлена' });
       setEditing((prev) => ({ ...prev, [active.key]: null }));
       setForms((prev) => ({ ...prev, [active.key]: active.initial }));
@@ -421,6 +453,9 @@ function App() {
       let value = row[field.name];
       if (field.type === 'datetime-local' && value) {
         value = String(value).slice(0, 16);
+      }
+      if (active.key === 'users' && field.name === 'password') {
+        value = '';
       }
       next[field.name] = value ?? active.initial[field.name] ?? '';
     }
@@ -459,6 +494,7 @@ function App() {
   const rows = data[active.key] || [];
   const activeForm = forms[active.key];
   const editingID = editing[active.key];
+  const canEditActive = canEditResource(active, auth?.user);
 
   async function login(username, password) {
     setNotice(null);
@@ -534,8 +570,8 @@ function App() {
 
         {notice && <div className={`notice ${notice.type}`}>{notice.text}</div>}
 
-        <section className="layout">
-          {canEditResource(active, auth.user) && <form className="editor" onSubmit={submit}>
+        <section className={`layout ${canEditActive ? '' : 'table-only'}`}>
+          {canEditActive && <form className="editor" onSubmit={submit}>
             <div className="editor-title">
               {editingID ? <Edit3 size={18} /> : <Plus size={18} />}
               <h2>{editingID ? 'Редактирование' : 'Новая запись'}</h2>
@@ -551,7 +587,7 @@ function App() {
                       required={field.required}
                       onChange={(event) => updateForm(field.name, event.target.value)}
                     >
-                      {selectOptions(field, data).map((option) => (
+                      {selectOptions(field, data, auth.user, active).map((option) => (
                         <option key={option.value} value={option.value}>
                           {option.label}
                         </option>
@@ -572,6 +608,9 @@ function App() {
                   ) : (
                     <input
                       type={field.type}
+                      name={`${active.key}-${field.name}-${editingID ? 'edit' : 'new'}`}
+                      autoComplete={field.type === 'password' ? 'new-password' : 'off'}
+                      placeholder={active.key === 'users' && editingID && field.name === 'password' ? 'Оставьте пустым, если пароль не меняется' : field.placeholder}
                       step={field.type === 'number' ? (field.integer ? '1' : '0.01') : undefined}
                       min={field.min}
                       max={field.max}
@@ -668,6 +707,33 @@ function App() {
           </section>
         </div>
       )}
+
+      {credentials && (
+        <div className="modal-backdrop" onClick={() => setCredentials(null)}>
+          <section className="modal credentials-modal" onClick={(event) => event.stopPropagation()}>
+            <header>
+              <h2>Данные для входа</h2>
+              <button className="icon-button" onClick={() => setCredentials(null)} title="Закрыть">
+                <X size={18} />
+              </button>
+            </header>
+            <div className="credentials-box">
+              <label>
+                <span>Логин</span>
+                <input value={credentials.username} readOnly />
+              </label>
+              <label>
+                <span>Пароль</span>
+                <input value={credentials.password} readOnly />
+              </label>
+              <label>
+                <span>Роль</span>
+                <input value={credentials.role === 'admin' ? 'Админ' : 'Сотрудник'} readOnly />
+              </label>
+            </div>
+          </section>
+        </div>
+      )}
     </main>
   );
 }
@@ -719,12 +785,69 @@ function LoginPage({ onLogin }) {
   );
 }
 
+function humanizeError({ code, message, path, method }) {
+  const text = String(message || '');
+  const normalized = text.toLowerCase();
+  const upperMethod = String(method || 'GET').toUpperCase();
+
+  if (code === 'UNAUTHORIZED') return 'Нужно войти в систему';
+  if (code === 'FORBIDDEN') return 'Недостаточно прав для этого действия';
+  if (code === 'NOT_FOUND') return 'Запись не найдена';
+  if (code === 'WORKER_HAS_REFERENCES') return 'Нельзя удалить сотрудника: с ним связаны смены или операции';
+
+  if (upperMethod === 'DELETE' && (normalized.includes('foreign key') || normalized.includes('violates foreign key'))) {
+    if (path.includes('/operation-types/')) return 'Нельзя удалить тип операции: по нему уже есть складские операции';
+    if (path.includes('/warehouse-zones/')) return 'Нельзя удалить зону склада: с ней связаны смены или операции';
+    if (path.includes('/positions/')) return 'Нельзя удалить должность: она назначена сотрудникам';
+    if (path.includes('/workers/')) return 'Нельзя удалить сотрудника: с ним связаны смены, операции или аккаунт';
+    if (path.includes('/shifts/')) return 'Нельзя удалить смену: с ней связаны складские операции';
+    return 'Нельзя удалить запись: на нее ссылаются другие данные';
+  }
+
+  if (normalized.includes('duplicate key') || normalized.includes('unique constraint')) {
+    if (normalized.includes('workers_phone_key')) return 'Сотрудник с таким телефоном уже существует';
+    if (normalized.includes('warehouse_zones_name_key')) return 'Зона склада с таким названием уже существует';
+    if (normalized.includes('operation_types_name_key')) return 'Тип операции с таким названием уже существует';
+    if (normalized.includes('positions_name_key')) return 'Должность с таким названием уже существует';
+    if (normalized.includes('users_username_key')) return 'Аккаунт с таким логином уже существует';
+    return 'Запись с такими данными уже существует';
+  }
+
+  if (normalized.includes('foreign key')) {
+    if (normalized.includes('workers_position')) return 'Выберите существующую должность';
+    if (normalized.includes('users_worker_id')) return 'Выберите существующего сотрудника для аккаунта';
+    if (normalized.includes('worker_id')) return 'Выберите существующего сотрудника';
+    if (normalized.includes('zone_id')) return 'Выберите существующую зону склада';
+    if (normalized.includes('shift_id')) return 'Выберите существующую смену';
+    if (normalized.includes('operation_type_id')) return 'Выберите существующий тип операции';
+    return 'Выбранная связанная запись не найдена';
+  }
+
+  if (normalized.includes('end_time must be later than start_time')) return 'Время окончания смены должно быть позже времени начала';
+  if (normalized.includes('operation_worker_zone_must_match_shift')) return 'Сотрудник и зона операции должны совпадать с выбранной сменой';
+  if (normalized.includes('employee user must be linked') || normalized.includes('users_employee_worker_required')) {
+    return 'Аккаунт сотрудника нужно привязать к карточке сотрудника';
+  }
+  if (normalized.includes('qualification_level')) return 'Разряд должен быть от 1 до 10';
+  if (normalized.includes('hourly_rate')) return 'Ставка в час должна быть неотрицательным целым числом';
+  if (normalized.includes('base_payment')) return 'Оплата за единицу должна быть неотрицательным целым числом';
+  if (normalized.includes('capacity')) return 'Вместимость зоны должна быть больше нуля';
+  if (normalized.includes('quantity')) return 'Количество должно быть больше нуля';
+  if (normalized.includes('datetime') || normalized.includes('date/time') || normalized.includes('date or time')) {
+    return 'Проверьте формат даты и времени';
+  }
+
+  return text.replace(/^invalid input:\s*/i, '') || 'Не удалось выполнить действие';
+}
+
 function canEditResource(resource, user) {
-  if (user.role === 'admin') return true;
-  return resource.key === 'warehouseOperations';
+	if (!resource || !user) return false;
+	if (user.role === 'admin') return true;
+	return resource.key === 'shifts' || resource.key === 'warehouseOperations';
 }
 
 function canEditRow(resource, user) {
+  if (!resource || !user) return false;
   if (user.role === 'admin') return true;
   return resource.key === 'warehouseOperations';
 }
@@ -743,26 +866,42 @@ function buildLookups(data) {
   };
 }
 
-function hydrateSelectDefaults(forms, data) {
+function hydrateSelectDefaults(forms, data, user) {
   const next = { ...forms };
   let changed = false;
 
   for (const resource of resources) {
     const form = next[resource.key] || {};
+    if (user?.role === 'employee' && (resource.key === 'shifts' || resource.key === 'warehouseOperations')) {
+      if (user.worker_id && form.worker_id !== user.worker_id) {
+        next[resource.key] = { ...next[resource.key], worker_id: user.worker_id };
+        changed = true;
+      }
+    }
     for (const field of resource.fields) {
       if (field.type !== 'select' || !field.source || !field.required || form[field.name]) {
         continue;
       }
-      const options = selectOptions(field, data);
+      const options = selectOptions(field, data, user, resource);
       const firstRealOption = options.find((option) => option.value);
       if (firstRealOption) {
         next[resource.key] = { ...next[resource.key], [field.name]: firstRealOption.value };
         if (resource.key === 'warehouseOperations' && field.name === 'shift_id') {
           const shift = (data.shifts || []).find((item) => item.id === firstRealOption.value);
           next[resource.key].zone_id = shift?.zone_id || next[resource.key].zone_id || '';
+          next[resource.key].worker_id = shift?.worker_id || next[resource.key].worker_id || '';
         }
         changed = true;
       }
+    }
+  }
+
+  const operationForm = next.warehouseOperations || {};
+  if (operationForm.shift_id) {
+    const shift = (data.shifts || []).find((item) => item.id === operationForm.shift_id);
+    if (shift && (operationForm.zone_id !== shift.zone_id || operationForm.worker_id !== shift.worker_id)) {
+      next.warehouseOperations = { ...operationForm, zone_id: shift.zone_id, worker_id: shift.worker_id };
+      changed = true;
     }
   }
 
@@ -797,8 +936,22 @@ function StatsTable({ body, lookups }) {
 }
 
 function flattenStats(body) {
-  const root = body?.worker_statistics || body?.zone_statistics || body?.shift_summary || body || {};
-  return Object.entries(root).filter(([, value]) => value !== null && value !== undefined);
+	const root =
+		body?.statistics ||
+		body?.summary ||
+    body?.worker_statistics ||
+    body?.zone_statistics ||
+    body?.shift_summary ||
+		body ||
+		{};
+	const hiddenKeys = new Set();
+	if (root.full_name || root.worker_name) hiddenKeys.add('worker_id');
+	if (root.zone_name) hiddenKeys.add('zone_id');
+
+	return Object.entries(root).filter(([key, value]) => {
+		if (hiddenKeys.has(key)) return false;
+		return value !== null && value !== undefined;
+	});
 }
 
 function formatStatValue(key, value, lookups) {
@@ -812,8 +965,9 @@ function formatStatValue(key, value, lookups) {
 }
 
 const statsLabels = {
-  worker_name: 'Сотрудник',
-  zone_name: 'Зона',
+	full_name: 'Сотрудник',
+	worker_name: 'Сотрудник',
+	zone_name: 'Зона',
   total_operations: 'Операций',
   total_quantity: 'Количество',
   total_salary: 'Начислено',
@@ -825,12 +979,19 @@ const statsLabels = {
   shifts_count: 'Смен',
 };
 
-function selectOptions(field, data) {
+function selectOptions(field, data, user, resource) {
   if (field.options) {
     return field.options.map((option) => (typeof option === 'string' ? { value: option, label: option } : option));
   }
 
-  const rows = data[field.source] || [];
+  let rows = data[field.source] || [];
+  if (
+    user?.role === 'employee' &&
+    field.name === 'worker_id' &&
+    (resource?.key === 'shifts' || resource?.key === 'warehouseOperations')
+  ) {
+    rows = rows.filter((row) => row.id === user.worker_id);
+  }
   const options = rows.map((row) => ({
     value: String(row[field.valueField]),
     label: field.labelField === 'shiftLabel' ? shiftLabel(row, data) : String(row[field.labelField] || row[field.valueField]),

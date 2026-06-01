@@ -9,16 +9,16 @@ import (
 )
 
 type OperationTypeRequest struct {
-	Name        *string  `json:"name" binding:"omitempty,min=2,max=150"`
-	Description *string  `json:"description" binding:"omitempty,max=1000"`
-	BasePayment *float64 `json:"base_payment" binding:"omitempty,min=0"`
+	Name        *string `json:"name" binding:"omitempty,min=2,max=150"`
+	Description *string `json:"description" binding:"omitempty,max=1000"`
+	BasePayment *int    `json:"base_payment" binding:"omitempty,min=0"`
 }
 
 type OperationTypeResponse struct {
 	ID          uuid.UUID `json:"id"`
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
-	BasePayment float64   `json:"base_payment"`
+	BasePayment int       `json:"base_payment"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }

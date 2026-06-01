@@ -2,16 +2,36 @@
 -- +goose StatementBegin
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
+CREATE TABLE positions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(100) NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE workers (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     full_name VARCHAR(255) NOT NULL,
-    position VARCHAR(100) NOT NULL,
+    position VARCHAR(100) NOT NULL REFERENCES positions(name) ON UPDATE CASCADE,
     qualification_level INT NOT NULL CHECK (qualification_level BETWEEN 1 AND 10),
     phone VARCHAR(30) NOT NULL UNIQUE,
-    hourly_rate NUMERIC(10, 2) NOT NULL CHECK (hourly_rate >= 0),
+    hourly_rate INT NOT NULL CHECK (hourly_rate >= 0),
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE users (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    username VARCHAR(100) NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role VARCHAR(20) NOT NULL CHECK (role IN ('admin', 'employee')),
+    worker_id UUID REFERENCES workers(id) ON DELETE SET NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT users_employee_worker_required CHECK (role <> 'employee' OR worker_id IS NOT NULL)
 );
 
 CREATE TABLE warehouse_zones (
@@ -40,7 +60,7 @@ CREATE TABLE operation_types (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(150) NOT NULL UNIQUE,
     description TEXT NOT NULL DEFAULT '',
-    base_payment NUMERIC(10, 2) NOT NULL CHECK (base_payment >= 0),
+    base_payment INT NOT NULL CHECK (base_payment >= 0),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -58,6 +78,7 @@ CREATE TABLE warehouse_operations (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE INDEX idx_users_worker_id ON users(worker_id);
 CREATE INDEX idx_shifts_worker_id ON shifts(worker_id);
 CREATE INDEX idx_shifts_zone_id ON shifts(zone_id);
 CREATE INDEX idx_operations_worker_id ON warehouse_operations(worker_id);
@@ -96,8 +117,40 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+CREATE OR REPLACE FUNCTION check_operation_matches_shift()
+RETURNS TRIGGER AS $$
+DECLARE
+    shift_worker UUID;
+    shift_zone UUID;
+BEGIN
+    SELECT worker_id, zone_id INTO shift_worker, shift_zone
+    FROM shifts
+    WHERE id = NEW.shift_id;
+
+    IF shift_worker IS NULL THEN
+        RAISE EXCEPTION 'shift_not_found'
+            USING ERRCODE = '23503';
+    END IF;
+
+    IF NEW.worker_id <> shift_worker OR NEW.zone_id <> shift_zone THEN
+        RAISE EXCEPTION 'operation_worker_zone_must_match_shift'
+            USING ERRCODE = '23514';
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_positions_updated_at
+BEFORE UPDATE ON positions
+FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
 CREATE TRIGGER trg_workers_updated_at
 BEFORE UPDATE ON workers
+FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TRIGGER trg_users_updated_at
+BEFORE UPDATE ON users
 FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 CREATE TRIGGER trg_warehouse_zones_updated_at
@@ -123,6 +176,10 @@ FOR EACH ROW EXECUTE FUNCTION check_shift_time();
 CREATE TRIGGER trg_prevent_worker_delete
 BEFORE DELETE ON workers
 FOR EACH ROW EXECUTE FUNCTION prevent_worker_delete_with_refs();
+
+CREATE TRIGGER trg_operations_match_shift
+BEFORE INSERT OR UPDATE ON warehouse_operations
+FOR EACH ROW EXECUTE FUNCTION check_operation_matches_shift();
 
 CREATE OR REPLACE VIEW worker_operations_summary AS
 SELECT
@@ -258,18 +315,25 @@ $$;
 DROP PROCEDURE IF EXISTS deactivate_worker(UUID);
 DROP PROCEDURE IF EXISTS register_warehouse_operation(UUID, UUID, UUID, UUID, INT, TIMESTAMPTZ, TEXT);
 DROP PROCEDURE IF EXISTS assign_worker_to_shift(UUID, UUID, DATE, TIME, TIME, VARCHAR);
+
 DROP FUNCTION IF EXISTS get_zone_total_quantity(UUID);
 DROP FUNCTION IF EXISTS get_worker_total_operations(UUID);
 DROP FUNCTION IF EXISTS calculate_worker_salary(UUID);
+
 DROP VIEW IF EXISTS zone_productivity_view;
 DROP VIEW IF EXISTS shift_workload_view;
 DROP VIEW IF EXISTS worker_operations_summary;
+
+DROP FUNCTION IF EXISTS check_operation_matches_shift();
+DROP FUNCTION IF EXISTS prevent_worker_delete_with_refs();
+DROP FUNCTION IF EXISTS check_shift_time();
+DROP FUNCTION IF EXISTS set_updated_at();
+
 DROP TABLE IF EXISTS warehouse_operations;
 DROP TABLE IF EXISTS operation_types;
 DROP TABLE IF EXISTS shifts;
 DROP TABLE IF EXISTS warehouse_zones;
+DROP TABLE IF EXISTS users;
 DROP TABLE IF EXISTS workers;
-DROP FUNCTION IF EXISTS prevent_worker_delete_with_refs();
-DROP FUNCTION IF EXISTS check_shift_time();
-DROP FUNCTION IF EXISTS set_updated_at();
+DROP TABLE IF EXISTS positions;
 -- +goose StatementEnd
