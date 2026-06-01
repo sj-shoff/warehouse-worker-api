@@ -11,7 +11,7 @@
 - CRUD для сотрудников, должностей, зон склада, смен, типов операций и операций.
 - Выпадающие списки вместо ручного ввода связанных сущностей.
 - Проверка, что операция относится к выбранной смене, сотруднику и зоне.
-- Статистика по сотруднику, зоне и смене.
+- Статистика по сотруднику, зоне и смене с проверкой прав доступа.
 - PostgreSQL-миграции, seed-данные, функции, процедуры, представления и триггеры.
 - React-интерфейс в фиолетово-зеленой палитре.
 - Docker Compose для запуска API, БД и фронтенда.
@@ -47,6 +47,19 @@ password: admin123
 ```
 
 Для учебного запуска этого достаточно. Для нормального использования поменяйте `JWT_SECRET` и `INITIAL_ADMIN_PASSWORD` в `.env`.
+
+Данные PostgreSQL хранятся в Docker volume `postgres_data`, поэтому обычный перезапуск контейнеров их не стирает:
+
+```bash
+make down
+make start
+```
+
+Полная очистка базы выполняется только отдельной командой:
+
+```bash
+make reset
+```
 
 ## Конфигурация
 
@@ -93,20 +106,62 @@ INITIAL_ADMIN_PASSWORD=admin123
 ## Архитектура
 
 ```text
-cmd/warehouse-worker-api                 точка входа
-internal/app                             сборка зависимостей, БД, миграции, initial admin
-internal/config                          env-конфигурация
-internal/domain                          сущности и доменные ошибки
-internal/http-server/router              HTTP-маршруты и защита endpoints
-internal/http-server/middleware          CORS, logging, request id, JWT auth
-internal/http-server/handler/*           REST handlers
-internal/http-server/handler/*/dto       request/response DTO
-internal/usecase/*                       бизнес-логика
-internal/repository/*/postgres           PostgreSQL-репозитории
-migrations                               SQL-миграции и seed-данные
-pkg/jwt                                  генерация и проверка JWT
-pkg/logger                               zerolog-настройка
-web                                      React frontend
+warehouse-worker-api
+├── cmd
+│   └── warehouse-worker-api
+│       └── main.go                      # Точка входа backend-приложения
+│
+├── internal
+│   ├── app
+│   │   └── app.go                       # Сборка зависимостей, БД, миграции, initial admin
+│   │
+│   ├── config
+│   │   └── config.go                    # Чтение .env и настройка приложения
+│   │
+│   ├── domain
+│   │   ├── entity                       # Чистые доменные модели без json-тегов
+│   │   └── errors                       # Доменные ошибки
+│   │
+│   ├── http-server
+│   │   ├── router                       # HTTP-маршруты
+│   │   ├── middleware                   # CORS, request id, logger, JWT-cookie auth, роли
+│   │   └── handler
+│   │       ├── auth                     # Авторизация: login / logout / me
+│   │       ├── user                     # Аккаунты пользователей
+│   │       ├── worker                   # Сотрудники склада
+│   │       ├── position                 # Должности
+│   │       ├── warehousezone            # Зоны склада
+│   │       ├── shift                    # Смены
+│   │       ├── operationtype            # Типы операций
+│   │       ├── warehouseoperation       # Выполненные складские операции
+│   │       ├── statistics               # Статистика и сводки
+│   │       ├── */contract.go            # Интерфейсы usecase для handlers
+│   │       └── */dto/dto.go             # Request / response DTO
+│   │
+│   ├── usecase
+│   │   ├── worker | shift | ...         # Бизнес-логика, проверки, логирование
+│   │   └── */contract.go                # Интерфейсы repository для usecase
+│   │
+│   └── repository
+│       ├── worker | shift | .../postgres # PostgreSQL-репозитории
+│       └── postgresutil                 # Общая обработка PostgreSQL-ошибок
+│
+├── migrations
+│   ├── 00001_init_schema.sql            # Таблицы, связи, views, functions, procedures, triggers
+│   ├── 00002_seed.sql                   # Тестовые данные
+│   ├── 00003_positions.sql              # Справочник должностей
+│   └── 00004_users_auth.sql             # Пользователи, роли, ограничения операций
+│
+├── pkg
+│   ├── jwt                              # Генерация и проверка JWT
+│   └── logger                           # Настройка zerolog
+│
+├── web
+│   ├── src                              # React-интерфейс
+│   └── Dockerfile                       # Сборка frontend
+│
+├── docker-compose.yml                   # PostgreSQL, backend, frontend
+└── Makefile                             # Команды запуска и разработки
 ```
 
 Интерфейсы находятся рядом с потребителем зависимости:
@@ -122,7 +177,7 @@ web                                      React frontend
 Возможности:
 
 - отдельная страница входа;
-- хранение JWT в `localStorage`;
+- хранение JWT в `HttpOnly` cookie;
 - скрытие админских разделов для сотрудника;
 - справочники и связанные сущности выбираются через выпадающие списки;
 - зона операции подтягивается из выбранной смены;
@@ -167,11 +222,10 @@ curl -X POST http://localhost:7920/api/auth/login \
   }'
 ```
 
-Ответ содержит JWT:
+Ответ устанавливает `HttpOnly` cookie `access_token` и возвращает данные пользователя:
 
 ```json
 {
-  "token": "...",
   "user": {
     "username": "admin",
     "role": "admin"
@@ -179,14 +233,17 @@ curl -X POST http://localhost:7920/api/auth/login \
 }
 ```
 
-Дальше передавайте токен:
+В браузере cookie отправляется автоматически. В `curl` можно сохранить и передать cookie так:
 
 ```bash
-curl http://localhost:7920/api/workers \
-  -H "Authorization: Bearer <TOKEN>"
+curl -c cookies.txt -X POST http://localhost:7920/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"admin123"}'
+
+curl -b cookies.txt http://localhost:7920/api/workers
 ```
 
-Без токена защищенные `/api/*` endpoints вернут `401 Unauthorized`.
+Без cookie защищенные `/api/*` endpoints вернут `401 Unauthorized`.
 
 ## Основные Endpoints
 
@@ -221,7 +278,7 @@ GET    /api/workers/{id}
 POST   /api/workers                 admin
 PATCH  /api/workers/{id}            admin
 DELETE /api/workers/{id}            admin
-GET    /api/workers/{id}/statistics
+GET    /api/workers/{id}/statistics admin или свой сотрудник
 ```
 
 Должности:
@@ -278,20 +335,19 @@ DELETE /api/warehouse-operations/{id} admin
 
 ## Примеры Curl
 
-Получить токен администратора:
+Войти под администратором и сохранить cookie:
 
 ```bash
-TOKEN=$(curl -s -X POST http://localhost:7920/api/auth/login \
+curl -c cookies.txt -X POST http://localhost:7920/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"admin123"}' \
-  | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+  -d '{"username":"admin","password":"admin123"}'
 ```
 
 Создать должность:
 
 ```bash
 curl -X POST http://localhost:7920/api/positions \
-  -H "Authorization: Bearer $TOKEN" \
+  -b cookies.txt \
   -H "Content-Type: application/json" \
   -d '{
     "name": "Оператор конвейера",
@@ -303,7 +359,7 @@ curl -X POST http://localhost:7920/api/positions \
 
 ```bash
 curl -X POST http://localhost:7920/api/workers \
-  -H "Authorization: Bearer $TOKEN" \
+  -b cookies.txt \
   -H "Content-Type: application/json" \
   -d '{
     "full_name": "Кузнецов Павел Андреевич",
@@ -319,7 +375,7 @@ curl -X POST http://localhost:7920/api/workers \
 
 ```bash
 curl -X POST http://localhost:7920/api/users \
-  -H "Authorization: Bearer $TOKEN" \
+  -b cookies.txt \
   -H "Content-Type: application/json" \
   -d '{
     "username": "worker1",
@@ -334,7 +390,7 @@ curl -X POST http://localhost:7920/api/users \
 
 ```bash
 curl -X POST http://localhost:7920/api/shifts \
-  -H "Authorization: Bearer $TOKEN" \
+  -b cookies.txt \
   -H "Content-Type: application/json" \
   -d '{
     "worker_id": "11111111-1111-1111-1111-111111111111",
@@ -350,7 +406,7 @@ curl -X POST http://localhost:7920/api/shifts \
 
 ```bash
 curl -X POST http://localhost:7920/api/warehouse-operations \
-  -H "Authorization: Bearer $TOKEN" \
+  -b cookies.txt \
   -H "Content-Type: application/json" \
   -d '{
     "worker_id": "11111111-1111-1111-1111-111111111111",
@@ -385,7 +441,8 @@ curl -X POST http://localhost:7920/api/warehouse-operations \
 ```bash
 make start         # поднять PostgreSQL, API и frontend
 make up            # то же самое
-make down          # остановить контейнеры и удалить volume
+make down          # остановить контейнеры, данные PostgreSQL сохраняются
+make reset         # остановить контейнеры и удалить volume с базой
 make run           # локальный запуск Go API
 make build         # собрать Go-бинарник
 make test          # go test ./...

@@ -39,6 +39,7 @@ func New(
 	})
 
 	r.POST("/api/auth/login", authHandler.Login)
+	r.POST("/api/auth/logout", authHandler.Logout)
 
 	api := r.Group("/api")
 	api.Use(middleware.Auth(jwtManager))

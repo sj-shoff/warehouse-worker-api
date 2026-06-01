@@ -20,13 +20,19 @@ const claimsKey = "auth_claims"
 
 func Auth(manager *jwtpkg.Manager) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		header := c.GetHeader("Authorization")
-		if !strings.HasPrefix(header, "Bearer ") {
+		token, err := c.Cookie("access_token")
+		if err != nil || token == "" {
+			header := c.GetHeader("Authorization")
+			if strings.HasPrefix(header, "Bearer ") {
+				token = strings.TrimPrefix(header, "Bearer ")
+			}
+		}
+		if token == "" {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, response.Err("UNAUTHORIZED", "authorization token is required"))
 			return
 		}
 
-		claims, err := manager.Parse(strings.TrimPrefix(header, "Bearer "))
+		claims, err := manager.Parse(token)
 		if err != nil {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, response.Err("UNAUTHORIZED", "invalid authorization token"))
 			return

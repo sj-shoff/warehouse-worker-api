@@ -23,6 +23,13 @@ func (h *Handler) WorkerStatistics(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !middleware.IsAdmin(c) {
+		workerID, ok := middleware.WorkerID(c)
+		if !ok || workerID != id {
+			c.JSON(http.StatusForbidden, response.Err("FORBIDDEN", "not enough permissions"))
+			return
+		}
+	}
 	stats, err := h.usecase.WorkerStatistics(c.Request.Context(), id)
 	if err != nil {
 		response.HandleError(c, err)

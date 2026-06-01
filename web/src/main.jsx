@@ -252,11 +252,8 @@ const zoneTypeLabels = {
 };
 
 function App() {
-  const [auth, setAuth] = useState(() => {
-    const token = localStorage.getItem('warehouse_token');
-    const user = JSON.parse(localStorage.getItem('warehouse_user') || 'null');
-    return token && user ? { token, user } : null;
-  });
+  const [auth, setAuth] = useState(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const availableResources = useMemo(
     () => resources.filter((resource) => !resource.adminOnly || auth?.user?.role === 'admin'),
     [auth],
@@ -286,9 +283,9 @@ function App() {
 
   async function request(path, options = {}) {
     const response = await fetch(`${API_URL}${path}`, {
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        ...(auth?.token ? { Authorization: `Bearer ${auth.token}` } : {}),
         ...(options.headers || {}),
       },
       ...options,
@@ -313,6 +310,25 @@ function App() {
     }
     return body;
   }
+
+  useEffect(() => {
+    async function restoreSession() {
+      try {
+        const response = await fetch(`${API_URL}/api/me`, {
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+        });
+        if (response.ok) {
+          const body = await response.json();
+          setAuth({ user: body.user });
+        }
+      } finally {
+        setAuthChecked(true);
+      }
+    }
+
+    restoreSession();
+  }, []);
 
   async function load(resource = active, options = {}) {
     if (!options.silent) {
@@ -356,6 +372,24 @@ function App() {
   }, [auth, loadableResources.length]);
 
   useEffect(() => {
+    if (!auth) {
+      return undefined;
+    }
+
+    const refreshLookups = () => {
+      for (const key of ['workers', 'warehouseZones', 'shifts', 'operationTypes', 'positions']) {
+        const resource = loadableResources.find((item) => item.key === key);
+        if (resource) {
+          load(resource, { silent: true });
+        }
+      }
+    };
+
+    const intervalID = window.setInterval(refreshLookups, 15000);
+    return () => window.clearInterval(intervalID);
+  }, [auth, loadableResources.length]);
+
+  useEffect(() => {
     if (active?.adminOnly && auth?.user?.role !== 'admin') {
       setActiveKey('workers');
     }
@@ -372,6 +406,14 @@ function App() {
         const shift = (data.shifts || []).find((item) => item.id === value);
         nextForm.zone_id = shift?.zone_id || '';
         nextForm.worker_id = shift?.worker_id || nextForm.worker_id || '';
+      }
+      if (active.key === 'warehouseOperations' && name === 'worker_id') {
+        const currentShift = (data.shifts || []).find((item) => item.id === nextForm.shift_id);
+        if (!currentShift || currentShift.worker_id !== value || currentShift.status === 'cancelled') {
+          const nextShift = (data.shifts || []).find((item) => item.worker_id === value && item.status !== 'cancelled');
+          nextForm.shift_id = nextShift?.id || '';
+          nextForm.zone_id = nextShift?.zone_id || '';
+        }
       }
       return { ...prev, [active.key]: nextForm };
     });
@@ -500,24 +542,41 @@ function App() {
     setNotice(null);
     const response = await fetch(`${API_URL}/api/auth/login`, {
       method: 'POST',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(body?.error?.message || 'Ошибка входа');
+      throw new Error('Неверный логин или пароль');
     }
-    localStorage.setItem('warehouse_token', body.token);
-    localStorage.setItem('warehouse_user', JSON.stringify(body.user));
-    setAuth({ token: body.token, user: body.user });
+    setAuth({ user: body.user });
   }
 
-  function logout() {
-    localStorage.removeItem('warehouse_token');
-    localStorage.removeItem('warehouse_user');
+  async function logout() {
+    await fetch(`${API_URL}/api/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+    }).catch(() => {});
     setAuth(null);
     setData({});
     setActiveKey('workers');
+  }
+
+  if (!authChecked) {
+    return (
+      <main className="login-page">
+        <section className="login-panel">
+          <div className="brand login-brand">
+            <Activity size={24} />
+            <div>
+              <strong>Warehouse Worker</strong>
+              <span>проверка сессии</span>
+            </div>
+          </div>
+        </section>
+      </main>
+    );
   }
 
   if (!auth) {
@@ -587,7 +646,7 @@ function App() {
                       required={field.required}
                       onChange={(event) => updateForm(field.name, event.target.value)}
                     >
-                      {selectOptions(field, data, auth.user, active).map((option) => (
+                      {selectOptions(field, data, auth.user, active, activeForm).map((option) => (
                         <option key={option.value} value={option.value}>
                           {option.label}
                         </option>
@@ -665,7 +724,7 @@ function App() {
                       ))}
                       <td>
                         <div className="row-actions">
-                          {active.stats && (
+                          {canViewStats(active, auth.user, row) && (
                             <button className="icon-button" onClick={() => showStats(active, row)} title="Статистика">
                               <BarChart3 size={16} />
                             </button>
@@ -856,6 +915,14 @@ function canDeleteResource(resource, user) {
   return user.role === 'admin';
 }
 
+function canViewStats(resource, user, row) {
+  if (!resource?.stats || !user) return false;
+  if (user.role === 'admin') return true;
+  if (resource.stats === 'worker') return row.id === user.worker_id;
+  if (resource.stats === 'shift') return row.worker_id === user.worker_id;
+  return false;
+}
+
 function buildLookups(data) {
   const byID = (key, label) => Object.fromEntries((data[key] || []).map((item) => [item.id, label(item)]));
   return {
@@ -871,25 +938,38 @@ function hydrateSelectDefaults(forms, data, user) {
   let changed = false;
 
   for (const resource of resources) {
-    const form = next[resource.key] || {};
+    let form = next[resource.key] || {};
     if (user?.role === 'employee' && (resource.key === 'shifts' || resource.key === 'warehouseOperations')) {
       if (user.worker_id && form.worker_id !== user.worker_id) {
-        next[resource.key] = { ...next[resource.key], worker_id: user.worker_id };
+        next[resource.key] = { ...form, worker_id: user.worker_id };
+        form = next[resource.key];
         changed = true;
       }
     }
     for (const field of resource.fields) {
-      if (field.type !== 'select' || !field.source || !field.required || form[field.name]) {
+      if (field.type !== 'select' || !field.source || !field.required) {
         continue;
       }
-      const options = selectOptions(field, data, user, resource);
+
+      form = next[resource.key] || {};
+      const options = selectOptions(field, data, user, resource, form);
+      const currentValue = form[field.name] ? String(form[field.name]) : '';
+      if (currentValue && options.some((option) => option.value === currentValue)) {
+        continue;
+      }
+
       const firstRealOption = options.find((option) => option.value);
       if (firstRealOption) {
-        next[resource.key] = { ...next[resource.key], [field.name]: firstRealOption.value };
+        next[resource.key] = { ...form, [field.name]: firstRealOption.value };
+        form = next[resource.key];
         if (resource.key === 'warehouseOperations' && field.name === 'shift_id') {
           const shift = (data.shifts || []).find((item) => item.id === firstRealOption.value);
-          next[resource.key].zone_id = shift?.zone_id || next[resource.key].zone_id || '';
-          next[resource.key].worker_id = shift?.worker_id || next[resource.key].worker_id || '';
+          next[resource.key] = {
+            ...next[resource.key],
+            zone_id: shift?.zone_id || next[resource.key].zone_id || '',
+            worker_id: shift?.worker_id || next[resource.key].worker_id || '',
+          };
+          form = next[resource.key];
         }
         changed = true;
       }
@@ -897,8 +977,30 @@ function hydrateSelectDefaults(forms, data, user) {
   }
 
   const operationForm = next.warehouseOperations || {};
-  if (operationForm.shift_id) {
-    const shift = (data.shifts || []).find((item) => item.id === operationForm.shift_id);
+  const operationShiftOptions = selectOptions(
+    { name: 'shift_id', source: 'shifts', valueField: 'id', labelField: 'shiftLabel', required: true },
+    data,
+    user,
+    resources.find((resource) => resource.key === 'warehouseOperations'),
+    operationForm,
+  );
+  const selectedShiftID = operationForm.shift_id ? String(operationForm.shift_id) : '';
+  const shiftID =
+    selectedShiftID && operationShiftOptions.some((option) => option.value === selectedShiftID)
+      ? selectedShiftID
+      : operationShiftOptions.find((option) => option.value)?.value || '';
+
+  if (shiftID && shiftID !== operationForm.shift_id) {
+    const shift = (data.shifts || []).find((item) => item.id === shiftID);
+    next.warehouseOperations = {
+      ...operationForm,
+      shift_id: shiftID,
+      zone_id: shift?.zone_id || '',
+      worker_id: shift?.worker_id || operationForm.worker_id || '',
+    };
+    changed = true;
+  } else if (shiftID) {
+    const shift = (data.shifts || []).find((item) => item.id === shiftID);
     if (shift && (operationForm.zone_id !== shift.zone_id || operationForm.worker_id !== shift.worker_id)) {
       next.warehouseOperations = { ...operationForm, zone_id: shift.zone_id, worker_id: shift.worker_id };
       changed = true;
@@ -979,7 +1081,7 @@ const statsLabels = {
   shifts_count: 'Смен',
 };
 
-function selectOptions(field, data, user, resource) {
+function selectOptions(field, data, user, resource, form = {}) {
   if (field.options) {
     return field.options.map((option) => (typeof option === 'string' ? { value: option, label: option } : option));
   }
@@ -991,6 +1093,13 @@ function selectOptions(field, data, user, resource) {
     (resource?.key === 'shifts' || resource?.key === 'warehouseOperations')
   ) {
     rows = rows.filter((row) => row.id === user.worker_id);
+  }
+  if (resource?.key === 'warehouseOperations' && field.name === 'shift_id') {
+    const selectedWorkerID = user?.role === 'employee' ? user.worker_id : form.worker_id;
+    rows = rows.filter((row) => row.status !== 'cancelled');
+    if (selectedWorkerID) {
+      rows = rows.filter((row) => row.worker_id === selectedWorkerID);
+    }
   }
   const options = rows.map((row) => ({
     value: String(row[field.valueField]),

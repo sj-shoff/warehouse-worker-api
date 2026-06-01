@@ -2,6 +2,7 @@ package auth_handler
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -10,6 +11,8 @@ import (
 	userdto "warehouse-worker-api/internal/http-server/handler/user/dto"
 	"warehouse-worker-api/internal/http-server/middleware"
 )
+
+const accessTokenCookie = "access_token"
 
 type Handler struct {
 	usecase AuthUsecase
@@ -29,7 +32,15 @@ func (h *Handler) Login(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, response.Err("UNAUTHORIZED", "invalid username or password"))
 		return
 	}
-	c.JSON(http.StatusOK, dto.LoginResponse{Token: token, User: userdto.ToResponse(user)})
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(accessTokenCookie, token, int((24 * time.Hour).Seconds()), "/", "", false, true)
+	c.JSON(http.StatusOK, dto.LoginResponse{User: userdto.ToResponse(user)})
+}
+
+func (h *Handler) Logout(c *gin.Context) {
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(accessTokenCookie, "", -1, "/", "", false, true)
+	c.Status(http.StatusNoContent)
 }
 
 func (h *Handler) Me(c *gin.Context) {

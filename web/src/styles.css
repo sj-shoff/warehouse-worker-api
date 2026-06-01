@@ -321,6 +321,9 @@ input[readonly] {
 }
 
 .notice.error {
+  position: relative;
+  z-index: 1;
+  color: #171521;
   border-color: #df9db7;
   background: #fff0f5;
 }

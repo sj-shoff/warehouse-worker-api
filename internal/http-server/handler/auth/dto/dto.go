@@ -8,6 +8,5 @@ type LoginRequest struct {
 }
 
 type LoginResponse struct {
-	Token string               `json:"token"`
-	User  userdto.UserResponse `json:"user"`
+	User userdto.UserResponse `json:"user"`
 }

@@ -1,4 +1,4 @@
-.PHONY: start run build up down migrate-up migrate-down test tidy web-install web-dev web-build
+.PHONY: start run build up down reset migrate-up migrate-down test tidy web-install web-dev web-build
 
 include .env.example
 -include .env
@@ -20,6 +20,9 @@ up:
 	docker compose up -d --build
 
 down:
+	docker compose down
+
+reset:
 	docker compose down -v
 
 migrate-up:
